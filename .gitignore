@@ -1,0 +1,26 @@
+# Секреты
+.env
+
+# Черновики
+черновики/
+
+# Отчеты по ДЗ
+отчет по ДЗ/
+
+# Виртуальное окружение
+venv/
+.venv/
+
+# Python
+__pycache__/
+*.py[cod]
+*.egg-info/
+.pytest_cache/
+
+# Логи и данные
+*.log
+downloads/
+
+# IDE
+.idea/
+.vscode/
