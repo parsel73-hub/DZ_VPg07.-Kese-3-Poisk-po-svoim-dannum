@@ -115,12 +115,13 @@ class TelegramBot:
                 f"({result['chunks']} фрагментов)",
             )
 
-            # Краткое резюме содержимого файла (одно предложение)
+            # Краткое резюме содержимого файла (ровно одно предложение),
+            # используя уже полученный из Docling markdown (без повторной
+            # конвертации файла).
             try:
-                from hay_v2_bot.pipelines.ingestion import convert_document
-
-                doc, markdown = convert_document(local_path)
-                summary = self.summarizer.summarize(markdown, file_name)
+                summary = self.summarizer.summarize(
+                    result.get("markdown", ""), file_name
+                )
                 self.bot.send_message(message.chat.id, summary)
             except Exception as exc:  # noqa: BLE001
                 logger.warning(f"Резюме недоступно: {exc}")

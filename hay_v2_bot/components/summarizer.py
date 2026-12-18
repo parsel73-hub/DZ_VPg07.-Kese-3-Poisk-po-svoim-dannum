@@ -49,5 +49,28 @@ class DocumentSummarizer:
             ]
         )
         reply = result["replies"][0].text.strip() if result.get("replies") else ""
+        reply = self._ensure_one_sentence(reply)
         logger.info(f"Резюме сгенерировано ({len(reply)} симв.)")
         return reply or "Документ обработан и сохранён в базу знаний."
+
+    @staticmethod
+    def _ensure_one_sentence(text: str) -> str:
+        """Оставляет ровно одно предложение из ответа модели.
+
+        Нормализует пробелы/переводы строк, берёт первое предложение
+        (до первой точки/восклицательного/вопросительного знака с
+        учётом возможных сокращений) и гарантирует завершающую точку.
+        """
+        import re
+
+        text = " ".join((text or "").split()).strip()
+        if not text:
+            return ""
+        # Берём первое предложение: до знака конца предложения, за которым
+        # идёт пробел/конец строки или конец текста.
+        match = re.match(r"^(.*?[.!?…])(?:\s|$)", text)
+        sentence = match.group(1) if match else text
+        sentence = sentence.strip()
+        if sentence and sentence[-1] not in ".!?…":
+            sentence += "."
+        return sentence

@@ -151,11 +151,11 @@ class IngestionPipeline:
         if file_path.suffix.lower() not in SUPPORTED_EXTENSIONS:
             raise ValueError(f"Неподдерживаемый формат файла: {file_path.suffix}")
 
-        doc, _ = convert_document(file_path)
+        doc, markdown = convert_document(file_path)
         chunks = chunk_document(doc, file_path.name)
         if not chunks:
             logger.warning(f"Ingestion: файл {file_path.name} пуст после Docling")
-            return {"file_name": file_path.name, "chunks": 0}
+            return {"file_name": file_path.name, "chunks": 0, "markdown": markdown}
 
         documents = [
             Document(
@@ -176,4 +176,8 @@ class IngestionPipeline:
         logger.info(
             f"Ingestion: {file_path.name} → {len(chunks)} чанков в Qdrant"
         )
-        return {"file_name": file_path.name, "chunks": len(chunks)}
+        return {
+            "file_name": file_path.name,
+            "chunks": len(chunks),
+            "markdown": markdown,
+        }
