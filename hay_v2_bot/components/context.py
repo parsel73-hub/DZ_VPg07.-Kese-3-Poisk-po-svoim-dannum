@@ -13,34 +13,17 @@ from haystack.components.embedders import OpenAIDocumentEmbedder, OpenAITextEmbe
 from haystack.document_stores.types import DuplicatePolicy
 from haystack.utils.auth import Secret
 from haystack_integrations.components.retrievers.qdrant import QdrantEmbeddingRetriever
-from haystack_integrations.document_stores.qdrant import QdrantDocumentStore
 from loguru import logger
 
 from hay_v2_bot import config
+from hay_v2_bot.components.storage import create_document_store
 
 
 class ConversationContext:
     """Память диалога в Qdrant: сохранение и поиск релевантных фрагментов."""
 
     def __init__(self) -> None:
-        store_kwargs: dict = {
-            "index": config.QDRANT_INDEX,
-            "embedding_dim": config.EMBEDDING_DIM,
-            "similarity": "cosine",
-            "recreate_index": False,
-            "progress_bar": False,
-        }
-        location = config.QDRANT_LOCATION
-        if config.QDRANT_API_KEY:  # Qdrant Cloud
-            store_kwargs.update({"url": location, "api_key": config.QDRANT_API_KEY})
-        elif location.startswith(("http://", "https://")):  # локальный сервер
-            store_kwargs.update({"location": location})
-        elif location == ":memory:":  # in-memory (только для тестов)
-            store_kwargs.update({"location": location})
-        else:  # встроенный режим: данные лежат в папке
-            store_kwargs.update({"path": str(config.BASE_DIR / location)})
-        logger.info(f"Qdrant: режим хранилища — {location}")
-        self.document_store = QdrantDocumentStore(**store_kwargs)
+        self.document_store = create_document_store()
 
     def _document_embedder(self) -> OpenAIDocumentEmbedder:
         """Эмбеддер документов через proxyAPI."""
@@ -132,7 +115,7 @@ class ConversationContext:
 
     def clear_user_memory(self, user_id: str) -> None:
         """Полностью очищает память диалога и документы пользователя."""
-        self.document_store.delete_documents(
+        deleted = self.document_store.delete_by_filter(
             filters={
                 "operator": "AND",
                 "conditions": [
@@ -147,3 +130,4 @@ class ConversationContext:
                 ],
             },
         )
+        logger.info(f"Память: удалено документов пользователя {user_id} — {deleted}")
