@@ -104,14 +104,46 @@ class ConversationContext:
         logger.info(f"Память: найдено {len(documents)} релевантных фрагментов")
         return "\n".join(f"- {doc.content}" for doc in documents)
 
+    def get_document_context(self, user_id: str, query: str, top_k: int = 5) -> str:
+        """Достаёт из Qdrant релевантные чанки загруженных документов.
+
+        Используется для RAG по содержимому файлов: бот учитывает
+        документы пользователя при ответах на вопросы.
+        """
+        query_embedding = self._text_embedder().run(text=query)["embedding"]
+        retriever = QdrantEmbeddingRetriever(
+            document_store=self.document_store,
+            top_k=top_k,
+            filters={
+                "operator": "AND",
+                "conditions": [
+                    {"field": "meta.user_id", "operator": "==", "value": user_id},
+                    {"field": "meta.type", "operator": "==", "value": "document_chunk"},
+                ],
+            },
+        )
+        documents = retriever.run(query_embedding=query_embedding)["documents"]
+        if not documents:
+            return ""
+        logger.info(f"Документы: найдено {len(documents)} релевантных чанков")
+        return "\n".join(
+            f"- {doc.meta.get('file_name', '')}: {doc.content}" for doc in documents
+        )
+
     def clear_user_memory(self, user_id: str) -> None:
-        """Полностью очищает память диалога пользователя."""
+        """Полностью очищает память диалога и документы пользователя."""
         self.document_store.delete_documents(
             filters={
                 "operator": "AND",
                 "conditions": [
                     {"field": "meta.user_id", "operator": "==", "value": user_id},
-                    {"field": "meta.type", "operator": "==", "value": "user_message"},
+                    {
+                        "operator": "OR",
+                        "conditions": [
+                            {"field": "meta.type", "operator": "==", "value": "user_message"},
+                            {"field": "meta.type", "operator": "==", "value": "document_chunk"},
+                        ],
+                    },
                 ],
             },
         )

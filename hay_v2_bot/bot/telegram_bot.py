@@ -2,8 +2,9 @@
 
 Связывает Telegram-интерфейс с пайплайнами:
 - GenerationPipeline — обработка текстовых сообщений (RAG + Agent);
-- IngestionPipeline  — обработка файлов через Docling (каркас, пункт 2 ДЗ);
-- ConversationContext — память диалога в Qdrant.
+- IngestionPipeline  — обработка файлов через Docling (Docling → чанки → Qdrant);
+- DocumentSummarizer — краткое резюме файла после обработки;
+- ConversationContext — память диалога и документов в Qdrant.
 """
 
 import os
@@ -16,6 +17,7 @@ from telebot.types import Message
 
 from hay_v2_bot import config
 from hay_v2_bot.components.context import ConversationContext
+from hay_v2_bot.components.summarizer import DocumentSummarizer
 from hay_v2_bot.pipelines.generation import GenerationPipeline
 from hay_v2_bot.pipelines.ingestion import SUPPORTED_EXTENSIONS, IngestionPipeline
 
@@ -33,6 +35,7 @@ class TelegramBot:
         self.context = ConversationContext()
         self.generation = GenerationPipeline()
         self.ingestion = IngestionPipeline(self.context.document_store)
+        self.summarizer = DocumentSummarizer()
 
         self._register_handlers()
 
@@ -63,8 +66,8 @@ class TelegramBot:
             "• Факт о кошках: «расскажи факт о кошках»\n"
             "• Собака: «покажи собаку и расскажи про породу»\n"
             "• Вопросы по нашей истории: «что я спрашивал раньше?»\n"
-            "• Файлы: пришли PDF/DOCX — я изучу его\n\n"
-            "/clear — очистить историю диалога.",
+            "• Файлы: пришли PDF/DOCX — я изучу его и отвечу по содержимому\n\n"
+            "/clear — очистить историю диалога и документы.",
         )
 
     def handle_clear(self, message: Message) -> None:
@@ -111,6 +114,16 @@ class TelegramBot:
                 "Готово. Я изучил этот файл, теперь можем его обсудить. "
                 f"({result['chunks']} фрагментов)",
             )
+
+            # Краткое резюме содержимого файла (одно предложение)
+            try:
+                from hay_v2_bot.pipelines.ingestion import convert_document
+
+                doc, markdown = convert_document(local_path)
+                summary = self.summarizer.summarize(markdown, file_name)
+                self.bot.send_message(message.chat.id, summary)
+            except Exception as exc:  # noqa: BLE001
+                logger.warning(f"Резюме недоступно: {exc}")
         except Exception as exc:  # noqa: BLE001
             logger.exception(f"Ошибка обработки файла: {exc}")
             self.bot.send_message(
@@ -129,8 +142,12 @@ class TelegramBot:
             context = self.context.get_relevant_context(user_id, text)
             # 2. Сохраняем сообщение пользователя
             self.context.save_user_message(user_id, text)
-            # 3. Генерируем ответ через пайплайн
-            reply = self.generation.run(text, context=context)
+            # 3. Релевантные чанки загруженных документов (RAG по файлам)
+            document_context = self.context.get_document_context(user_id, text)
+            # 4. Генерируем ответ через пайплайн
+            reply = self.generation.run(
+                text, context=context, document_context=document_context
+            )
             answer = reply["text"] or "Не удалось сформировать ответ."
             dog_image_path = reply.get("dog_image_path")
 

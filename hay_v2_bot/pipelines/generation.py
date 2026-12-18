@@ -76,23 +76,32 @@ class GenerationPipeline:
             tools=self.tools,
         )
 
-    def run(self, text: str, context: str = "") -> dict:
-        """Запускает агента с учётом контекста диалога.
+    def run(self, text: str, context: str = "", document_context: str = "") -> dict:
+        """Запускает агента с учётом контекста диалога и документов.
 
         Args:
             text: сообщение пользователя.
             context: релевантные фрагменты прошлого диалога (может быть пуст).
+            document_context: релевантные чанки загруженных документов (может быть пуст).
 
         Returns:
             {"text": ответ агента, "dog_image_path": путь к картинке или None}
         """
         from haystack.dataclasses import ChatMessage
 
-        user_message = text
+        context_block = ""
         if context:
-            user_message = MEMORY_CONTEXT_TEMPLATE.format(context=context) + (
-                f"\n\nСообщение: {text}"
+            context_block += MEMORY_CONTEXT_TEMPLATE.format(context=context) + "\n\n"
+        if document_context:
+            context_block += (
+                "Содержимое загруженных пользователем документов:\n"
+                f"{document_context}\n\n"
+                "Используй эти данные, если они релевантны вопросу."
             )
+
+        user_message = text
+        if context_block:
+            user_message = context_block + f"\n\nСообщение: {text}"
 
         result = self.agent.run(messages=[ChatMessage.from_user(user_message)])
         messages = result.get("messages", [])

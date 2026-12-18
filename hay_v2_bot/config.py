@@ -45,6 +45,12 @@ QDRANT_INDEX: str = os.getenv("QDRANT_INDEX", "assistant_memory")
 # --- Логирование ---
 LOGURU_LEVEL: str = os.getenv("LOGURU_LEVEL", "INFO")
 
+# --- Docling ---
+# Разрешить Docling скачивать лёгкий токенизатор для чанков.
+DOCLING_CHUNKER_ENABLED: bool = os.getenv("DOCLING_CHUNKER_ENABLED", "true").lower() in (
+    "1", "true", "yes",
+)
+
 # --- Пути ---
 DOWNLOADS_DIR = BASE_DIR / "downloads"
 DOWNLOADS_DIR.mkdir(exist_ok=True)

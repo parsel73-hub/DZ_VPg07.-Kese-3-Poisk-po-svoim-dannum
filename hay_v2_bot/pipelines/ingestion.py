@@ -1,13 +1,14 @@
 """Пайплайн индексации документов (Docling → чанки → Qdrant).
 
-В текущем пункте ДЗ (пункт 1) реализован каркас ingestion-пайплайна:
-- конвертация файла (PDF, DOCX и др.) в Markdown через Docling;
-- разбиение текста на чанки;
-- подготовка метаданных (имя файла, номер чанка);
-- загрузка эмбеддингов в Qdrant через proxyAPI.
+Шаги обработки:
+1. Docling конвертирует файл (PDF, DOCX и др.) в структуру документа.
+2. HybridChunker разбивает документ на чанки с учётом заголовков и
+   границ страниц (токенизатор — лёгкий, без тяжёлой нагрузки).
+3. Каждый чанк эмбеддится через proxyAPI и сохраняется в Qdrant с
+   метаданными: имя файла, номер чанка, номер страницы, заголовки.
 
-Полная интеграция Docling и логика резюме будут доработаны в пункте 2 ДЗ.
-Здесь пайплайн готов к расширению и уже выполняет базовую обработку.
+Пайплайн используется ботом для обработки присланных пользователем
+документов и для последующего RAG-поиска по содержимому.
 """
 
 from pathlib import Path
@@ -25,48 +26,106 @@ SUPPORTED_EXTENSIONS = {
     ".pdf", ".docx", ".doc", ".pptx", ".xlsx", ".html", ".md", ".txt"
 }
 
-# Размер чанка в символах (простое разбиение; Docling-чанкер — в пункте 2)
-CHUNK_SIZE = 1000
-CHUNK_OVERLAP = 100
+# Токенизатор для HybridChunker. По умолчанию лёгкий all-MiniLM-L6-v2,
+# который Docling скачивает один раз в кэш HF и дальше работает офлайн.
+# Эмбеддинги при этом НЕ считаются локально — они идут через proxyAPI.
+CHUNK_TOKENIZER = "sentence-transformers/all-MiniLM-L6-v2"
+CHUNK_MAX_TOKENS = 512
 
 
-def convert_with_docling(file_path: Path) -> str:
-    """Конвертирует документ в Markdown через Docling.
-
-    Импорт Docling ленивый: если библиотека не установлена (пункт 1 —
-    архитектурный каркас), выбрасывается понятная ошибка.
-    """
+def _require_docling():
+    """Ленивый импорт Docling с понятной ошибкой при отсутствии."""
     try:
+        from docling.chunking import HybridChunker
         from docling.document_converter import DocumentConverter
+        from docling_core.transforms.chunker.tokenizer.huggingface import (
+            HuggingFaceTokenizer,
+        )
     except ImportError as exc:  # noqa: BLE001
         raise RuntimeError(
-            "Библиотека docling не установлена. Она потребуется в пункте 2 ДЗ. "
-            "Установите: pip install docling"
+            "Библиотека docling не установлена. Установите: pip install docling"
         ) from exc
+    return DocumentConverter, HybridChunker, HuggingFaceTokenizer
 
+
+def convert_document(file_path: Path):
+    """Конвертирует файл в Docling-структуру через Docling.
+
+    Returns:
+        Кортеж (docling_document, markdown_text).
+    """
+    DocumentConverter, _, _ = _require_docling()
     converter = DocumentConverter()
     result = converter.convert(str(file_path))
-    markdown = result.document.export_to_markdown()
-    logger.info(f"Docling: {file_path.name} → Markdown ({len(markdown)} симв.)")
-    return markdown
+    doc = result.document
+    markdown = doc.export_to_markdown()
+    logger.info(
+        f"Docling: {file_path.name} → структура "
+        f"({doc.num_pages()} стр., Markdown {len(markdown)} симв.)"
+    )
+    return doc, markdown
 
 
-def split_into_chunks(text: str) -> list[str]:
-    """Простое разбиение текста на перекрывающиеся чанки."""
-    text = (text or "").strip()
-    if not text:
-        return []
-    chunks: list[str] = []
+def chunk_document(doc, file_name: str) -> list[dict]:
+    """Разбивает Docling-документ на чанки с метаданными.
+
+    Если чанкер Docling отключён (DOCLING_CHUNKER_ENABLED=false) или
+    токенизатор недоступен, использует разбиение по символам.
+
+    Возвращает список словарей: {"text", "page_no", "headings"}.
+    """
+    _, HybridChunker, HuggingFaceTokenizer = _require_docling()
+
+    if not config.DOCLING_CHUNKER_ENABLED:
+        return _fallback_char_chunks(doc, file_name)
+
+    try:
+        tokenizer = HuggingFaceTokenizer.from_pretrained(
+            CHUNK_TOKENIZER, max_tokens=CHUNK_MAX_TOKENS
+        )
+        chunker = HybridChunker(tokenizer=tokenizer, merge_peers=True)
+        chunks: list[dict] = []
+        for chunk in chunker.chunk(dl_doc=doc):
+            meta = chunk.meta
+            # Номер страницы: минимальный из prov элементов чанка.
+            pages = [p.page_no for it in meta.doc_items for p in (it.prov or [])]
+            page_no = min(pages) if pages else None
+            chunks.append(
+                {
+                    "text": chunk.text,
+                    "page_no": page_no,
+                    "headings": list(meta.headings or []),
+                    "file_name": file_name,
+                }
+            )
+        logger.info(f"Docling: сформировано {len(chunks)} чанков")
+        return chunks
+    except Exception as exc:  # noqa: BLE001 — например, нет сети для токенизатора
+        logger.warning(
+            f"Docling: чанкер недоступен ({exc}), использую разбиение по символам"
+        )
+        return _fallback_char_chunks(doc, file_name)
+
+
+def _fallback_char_chunks(doc, file_name: str) -> list[dict]:
+    """Резервное разбиение по символам, если чанкер недоступен."""
+    markdown = doc.export_to_markdown()
+    chunk_size = 1000
+    overlap = 100
+    chunks: list[dict] = []
     start = 0
-    length = len(text)
+    length = len(markdown)
     while start < length:
-        end = min(start + CHUNK_SIZE, length)
-        chunk = text[start:end].strip()
-        if chunk:
-            chunks.append(chunk)
+        end = min(start + chunk_size, length)
+        text = markdown[start:end].strip()
+        if text:
+            chunks.append(
+                {"text": text, "page_no": None, "headings": [], "file_name": file_name}
+            )
         if end == length:
             break
-        start = end - CHUNK_OVERLAP
+        start = end - overlap
+    logger.info(f"Docling: сформировано {len(chunks)} чанков (резервное)")
     return chunks
 
 
@@ -92,20 +151,22 @@ class IngestionPipeline:
         if file_path.suffix.lower() not in SUPPORTED_EXTENSIONS:
             raise ValueError(f"Неподдерживаемый формат файла: {file_path.suffix}")
 
-        markdown = convert_with_docling(file_path)
-        chunks = split_into_chunks(markdown)
+        doc, _ = convert_document(file_path)
+        chunks = chunk_document(doc, file_path.name)
         if not chunks:
             logger.warning(f"Ingestion: файл {file_path.name} пуст после Docling")
             return {"file_name": file_path.name, "chunks": 0}
 
         documents = [
             Document(
-                content=chunk,
+                content=chunk["text"],
                 meta={
                     "type": "document_chunk",
                     "user_id": user_id,
-                    "file_name": file_path.name,
+                    "file_name": chunk["file_name"],
                     "chunk_index": idx,
+                    "page_no": chunk["page_no"],
+                    "headings": chunk["headings"],
                 },
             )
             for idx, chunk in enumerate(chunks)
